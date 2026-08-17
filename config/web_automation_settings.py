@@ -4,11 +4,11 @@ import os
 # 스마트스토어 리뷰 필터링 설정
 # ============================================================
 
-SMARTSTORE_REVIEW_ACTIVE_MARKET = "today_dameum"
+# SMARTSTORE_REVIEW_ACTIVE_MARKET = "today_dameum"
 # SMARTSTORE_REVIEW_ACTIVE_MARKET = "onestop_living"
 # SMARTSTORE_REVIEW_ACTIVE_MARKET = "onestop_living"
 # SMARTSTORE_REVIEW_ACTIVE_MARKET = "salim_gijun"
-# SMARTSTORE_REVIEW_ACTIVE_MARKET = "pajama_channel"
+SMARTSTORE_REVIEW_ACTIVE_MARKET = "pajama_channel"
 # SMARTSTORE_REVIEW_ACTIVE_MARKET = "tool_monster"
 # SMARTSTORE_REVIEW_ACTIVE_MARKET = "nature"
 

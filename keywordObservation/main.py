@@ -2742,6 +2742,171 @@ def handle_backup_command(
 
 
 # =========================================================
+# 단일 신규검색 후 검색 인덱스 자동 동기화
+# =========================================================
+
+def auto_sync_search_index_after_collection(
+    collection_result: dict[str, Any],
+) -> bool:
+    """
+    '검색 [키워드]'로 관찰자료 저장이 성공한 뒤 검색 인덱스를
+    증분 업데이트하고 실행 중 메모리 인덱스도 즉시 새로고침한다.
+
+    관찰자료 저장과 검색 인덱스 갱신은 서로 분리한다.
+    따라서 자동 갱신이 실패하더라도 이미 저장된 JSONL 원본과
+    readable/latest 파일은 그대로 보존한다.
+    """
+    result = _safe_dict(
+        collection_result
+    )
+
+    if str(
+        result.get(
+            "status",
+            "",
+        )
+    ).strip() != "success":
+        return False
+
+    normalized_keyword = str(
+        result.get(
+            "normalized_keyword",
+            "",
+        )
+    ).strip()
+
+    try:
+        update_result = (
+            update_observation_search_index()
+        )
+
+    except ObservationSearchIndexError as error:
+        _log(
+            (
+                "⚠️ 관찰자료 저장은 완료됐지만 "
+                "검색 인덱스 자동 반영에 실패했습니다."
+            ),
+            level="WARNING",
+        )
+        _log(
+            (
+                "   대상 키워드: "
+                f"'{normalized_keyword}'"
+            ),
+            level="WARNING",
+        )
+        _log(
+            (
+                "   실패 원인: "
+                f"{error}"
+            ),
+            level="WARNING",
+        )
+        _log(
+            (
+                "   수동 복구: "
+                "'검색인덱스 업데이트'를 실행해 주세요."
+            ),
+            level="WARNING",
+        )
+        return False
+
+    appended_record_count = _safe_int(
+        update_result.get(
+            "appended_valid_record_count"
+        )
+    )
+    added_keyword_count = _safe_int(
+        update_result.get(
+            "added_keyword_count"
+        )
+    )
+    total_keyword_count = _safe_int(
+        update_result.get(
+            "keyword_count"
+        )
+    )
+
+    _log(
+        (
+            "✅ 신규 검색자료의 검색 인덱스 "
+            "자동 반영 완료"
+        )
+    )
+    _log(
+        (
+            "   대상 키워드: "
+            f"'{normalized_keyword}'"
+        )
+    )
+    _log(
+        (
+            "   반영 관찰기록: "
+            f"{appended_record_count:,}건"
+        )
+    )
+
+    if added_keyword_count > 0:
+        _log(
+            (
+                "   신규 검색키워드: "
+                f"{added_keyword_count:,}개"
+            )
+        )
+    else:
+        _log(
+            (
+                "   신규 검색키워드: 0개 "
+                "(기존 키워드의 관찰자료 갱신)"
+            )
+        )
+
+    _log(
+        (
+            "   현재 전체 검색키워드: "
+            f"{total_keyword_count:,}개"
+        )
+    )
+
+    memory_loaded = reload_search_index_memory(
+        context=(
+            "신규 검색 자동 반영"
+            + (
+                f": {normalized_keyword}"
+                if normalized_keyword
+                else ""
+            )
+        ),
+    )
+
+    if not memory_loaded:
+        _log(
+            (
+                "⚠️ 디스크 검색 인덱스는 갱신됐지만 "
+                "실행 중 메모리 인덱스를 새로고침하지 못했습니다."
+            ),
+            level="WARNING",
+        )
+        _log(
+            (
+                "   프로그램을 다시 실행하면 "
+                "갱신된 검색 인덱스를 불러올 수 있습니다."
+            ),
+            level="WARNING",
+        )
+        return False
+
+    _log(
+        (
+            "⚡ 새로 수집한 키워드를 "
+            "즉시 빠른 검색에서 사용할 수 있습니다."
+        )
+    )
+
+    return True
+
+
+# =========================================================
 # 신규 키워드 수집
 # =========================================================
 
@@ -3139,17 +3304,184 @@ def collect_keyword(
 
 
 # =========================================================
+# 사전추가 완료 후 검색 인덱스 일괄 자동 동기화
+# =========================================================
+
+def auto_sync_search_index_after_dictionary_add() -> bool:
+    """
+    '사전추가'의 전체 키워드 수집이 끝난 뒤 검색 인덱스를
+    한 번만 증분 업데이트하고, 필요한 경우 실행 중 메모리
+    인덱스도 한 번만 새로고침한다.
+
+    개별 키워드마다 인덱스를 갱신하지 않으므로 대량수집의
+    네이버 API 호출 흐름과 파일 저장 속도에 영향을 최소화한다.
+    """
+    _log(
+        (
+            "🔄 사전추가 완료 후 검색 인덱스 "
+            "일괄 자동 반영을 시작합니다."
+        )
+    )
+
+    started_at = time.perf_counter()
+
+    try:
+        update_result = (
+            update_observation_search_index()
+        )
+
+    except ObservationSearchIndexError as error:
+        _log(
+            (
+                "⚠️ 사전추가로 저장된 관찰자료는 보존됐지만 "
+                "검색 인덱스 자동 반영에 실패했습니다."
+            ),
+            level="WARNING",
+        )
+        _log(
+            (
+                "   실패 원인: "
+                f"{error}"
+            ),
+            level="WARNING",
+        )
+        _log(
+            (
+                "   수동 복구: "
+                "'검색인덱스 업데이트'를 실행해 주세요."
+            ),
+            level="WARNING",
+        )
+        return False
+
+    elapsed_seconds = (
+        time.perf_counter()
+        - started_at
+    )
+
+    no_changes = bool(
+        update_result.get(
+            "no_changes",
+            False,
+        )
+    )
+
+    appended_record_count = _safe_int(
+        update_result.get(
+            "appended_valid_record_count"
+        )
+    )
+    added_keyword_count = _safe_int(
+        update_result.get(
+            "added_keyword_count"
+        )
+    )
+    total_keyword_count = _safe_int(
+        update_result.get(
+            "keyword_count"
+        )
+    )
+
+    if no_changes:
+        _log(
+            (
+                "ℹ️ 사전추가 후 자동 반영할 "
+                "신규 관찰자료가 없습니다."
+            )
+        )
+        _log(
+            (
+                "   현재 전체 검색키워드: "
+                f"{total_keyword_count:,}개"
+            )
+        )
+        _log(
+            (
+                "   확인 시간: "
+                f"{elapsed_seconds:.2f}초"
+            )
+        )
+        return True
+
+    _log(
+        (
+            "✅ 사전추가 검색 인덱스 "
+            "일괄 자동 반영 완료"
+        )
+    )
+    _log(
+        (
+            "   반영 관찰기록: "
+            f"{appended_record_count:,}건"
+        )
+    )
+    _log(
+        (
+            "   신규 검색키워드: "
+            f"{added_keyword_count:,}개"
+        )
+    )
+    _log(
+        (
+            "   현재 전체 검색키워드: "
+            f"{total_keyword_count:,}개"
+        )
+    )
+    _log(
+        (
+            "   인덱스 반영 시간: "
+            f"{elapsed_seconds:.2f}초"
+        )
+    )
+
+    memory_loaded = reload_search_index_memory(
+        context="사전추가 일괄 자동 반영",
+    )
+
+    if not memory_loaded:
+        _log(
+            (
+                "⚠️ 디스크 검색 인덱스는 갱신됐지만 "
+                "실행 중 메모리 인덱스를 새로고침하지 못했습니다."
+            ),
+            level="WARNING",
+        )
+        _log(
+            (
+                "   프로그램을 다시 실행하면 "
+                "갱신된 검색 인덱스를 불러올 수 있습니다."
+            ),
+            level="WARNING",
+        )
+        return False
+
+    _log(
+        (
+            "⚡ 사전추가로 수집된 신규 키워드를 "
+            "즉시 빠른 검색에서 사용할 수 있습니다."
+        )
+    )
+
+    return True
+
+
+# =========================================================
 # 엑셀 기반 키워드 관찰사전 일괄 추가
 # =========================================================
 
 def handle_dictionary_add_command() -> bool:
     """
     사전추가 실행 전 엑셀 내용을 검토하고,
+    전체 수집이 끝난 뒤 검색 인덱스를 한 번만 자동 반영한다.
     실행 또는 취소 후 프로그램 종료 여부를 반환한다.
     """
-    return run_dictionary_add(
+    should_exit = run_dictionary_add(
         collect_keyword
     )
+
+    auto_sync_search_index_after_dictionary_add()
+
+    return should_exit
 
 
 # =========================================================
@@ -3307,9 +3639,13 @@ def process_command(
             ].strip()
         )
 
-        collect_keyword(
+        collection_result = collect_keyword(
             search_keyword,
             output_mode="full",
+        )
+
+        auto_sync_search_index_after_collection(
+            collection_result
         )
 
         return True

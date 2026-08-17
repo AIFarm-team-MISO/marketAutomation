@@ -69,6 +69,7 @@ def add_prefix_to_seller_code(
     column_name,
     prefix,
     skip_prefixes=None,
+    replace_prefixes=None,
 ):
     """
     판매자 상품코드에 SP- 또는 GSP- 접두사를 추가한다.
@@ -135,9 +136,13 @@ def add_prefix_to_seller_code(
                 "SPSP-",
             ]
 
+        if replace_prefixes is None:
+            replace_prefixes = {}
+
         stats = {
             "total": 0,
             "changed": 0,
+            "replaced": 0,
             "skipped": 0,
             "blank": 0,
             "invalid": 0,
@@ -160,6 +165,29 @@ def add_prefix_to_seller_code(
             if value_str == "" or value_str.lower() == "nan":
                 stats["blank"] += 1
                 return value_str
+
+            # 지정된 기존 접두사를 새로운 접두사로 변경
+            for old_prefix, new_prefix in replace_prefixes.items():
+                if value_str.startswith(old_prefix):
+                    result = new_prefix + value_str[len(old_prefix):]
+
+                    stats["replaced"] += 1
+
+                    logger.log(
+                        f"판매자 상품코드 접두사 변경: {value_str} -> {result}",
+                        level="INFO",
+                    )
+
+                    return result
+
+            # 나머지 기존 접두사가 있으면 변경하지 않음
+            if value_str.startswith(tuple(skip_prefixes)):
+                stats["skipped"] += 1
+                return value_str
+            
+
+
+
 
             # 기존 SP-, GSP-, SR- 등의 접두사가 있으면 변경하지 않음
             if value_str.startswith(tuple(skip_prefixes)):
@@ -207,6 +235,7 @@ def add_prefix_to_seller_code(
                 f"✅ '{column_name}' 접두사 처리 완료"
                 f"\n- 전체 검사: {stats['total']}개"
                 f"\n- 변환 완료: {stats['changed']}개"
+                f"\n- 기존 접두사 변경: {stats['replaced']}개"
                 f"\n- 기존 접두사 제외: {stats['skipped']}개"
                 f"\n- 빈값: {stats['blank']}개"
                 f"\n- 형식 이상: {stats['invalid']}개"
@@ -910,16 +939,19 @@ def change_product_excel(first_sheet_data, output_file_path, optimize_mode):
         "GROUP_PRODUCT": {
             "mode_name": "그룹상품 최적화",
             "seller_code_prefix": "GSP-",
+            "replace_prefixes": {"SP-": "GSP-", },
             "is_group_product_mode": True,
         },
         "NORMAL_PRODUCT": {
             "mode_name": "기존상품 최적화",
             "seller_code_prefix": "SP-",
+            "replace_prefixes": {},
             "is_group_product_mode": False,
         },
         "ETC": {
             "mode_name": "기타",
             "seller_code_prefix": "",
+            "replace_prefixes": {},
             "is_group_product_mode": False,
         },
     }
@@ -939,6 +971,7 @@ def change_product_excel(first_sheet_data, output_file_path, optimize_mode):
     # 이후 모드에 따른 내용이 추가될때 사용
     is_group_product_mode = config["is_group_product_mode"]
     seller_code_prefix = config["seller_code_prefix"]
+    replace_prefixes = config["replace_prefixes"]
 
     logger.log(
         f"판매자 상품코드 접두사 설정: {seller_code_prefix if seller_code_prefix else '없음'}",
@@ -955,7 +988,7 @@ def change_product_excel(first_sheet_data, output_file_path, optimize_mode):
         
         # ✅ "판매자 상품코드" 접두사 추가 함수 호출
         if seller_code_prefix:
-            first_sheet_data = add_prefix_to_seller_code(first_sheet_data, "판매자 상품코드", seller_code_prefix)
+            first_sheet_data = add_prefix_to_seller_code(first_sheet_data, "판매자 상품코드", seller_code_prefix, replace_prefixes=replace_prefixes)
 
 
         # ✅ "상품명" 필터링 적용
