@@ -2,11 +2,15 @@ import sys
 from utils.global_logger import logger
 
 import pandas as pd
+from PIL import UnidentifiedImageError
+from requests.exceptions import RequestException
 from imageFilter.excel.image_processing import load_filtered_urls
 from imageFilter.ocr_google.myImageFiltering import is_text_in_image
 
 from imageFilter.imageFilterDictionary.dictionary_handler import load_dictionary, save_image_filter_dictionary
 from utils.progress.calculate_progress import calculate_estimates, run_filtering_item_process, print_progress_bar, initialize_summary, log_for_process_bar,finish_progressbar_summary,finalize_progress_bar
+
+IMAGE_ERROR_STATUS = "이미지오류-건너뜀"
 
 
 '''
@@ -110,10 +114,22 @@ def image_filtering_process(filtered_result, sheet, seller_code_column_name, ima
 
     try:
         # URL 필터링 결과 분류
-        data, filtered_urls, no_text_urls, stats = filter_and_classify_urls(filtered_result, sheet, seller_code_column_name)
+        # URL을 추출할 때 빠진 빈 셀 때문에 판매자 코드와 결과 행이 밀리지 않게 한다.
+        image_row_positions = [
+            position for position, value in enumerate(sheet[image_column_name])
+            if pd.notna(value) and str(value).startswith("http")
+        ]
+        if len(image_row_positions) != len(filtered_result):
+            raise ValueError("이미지 URL과 처리 대상 행의 개수가 일치하지 않습니다.")
+        data, filtered_urls, no_text_urls, stats = filter_and_classify_urls(
+            filtered_result, sheet.iloc[image_row_positions], seller_code_column_name
+        )
 
         # 필터링 결과 저장
         save_image_filter_dictionary(filtered_urls, no_text_urls)
+
+        if "필터링결과" not in sheet.columns:
+            sheet["필터링결과"] = ""
 
 
         # # 데이터프레임의 인덱스 확인
@@ -136,17 +152,18 @@ def image_filtering_process(filtered_result, sheet, seller_code_column_name, ima
         # 필터링 결과를 데이터프레임에 기록
         for idx, (status, image_url) in enumerate(data):
             try:
+                row_position = image_row_positions[idx]
 
                         # 🔍 디버그 로그
                 logger.log(f"🔍 [디버그] {idx + 1}번째 행 처리 중 - 상태: {status}, 이미지 URL: {image_url}", level="DEBUG")
 
                 # ✅ 안전한 접근 (iloc 사용)
-                if idx >= len(sheet):
+                if row_position >= len(sheet):
                     logger.log(f"⚠️ [경고] 유효하지 않은 인덱스 접근: {idx} (총 {len(sheet)}개 행)", level="WARNING")
                     continue
 
                 # 📸 이미지 URL 가져오기
-                cell_url = sheet.iloc[idx][image_column_name] if pd.notna(sheet.iloc[idx][image_column_name]) else ""
+                cell_url = sheet.iloc[row_position][image_column_name] if pd.notna(sheet.iloc[row_position][image_column_name]) else ""
 
                 # 🔄 URL 비교
                 normalized_image_url = str(image_url).strip().lower()
@@ -154,7 +171,7 @@ def image_filtering_process(filtered_result, sheet, seller_code_column_name, ima
 
                 # ✅ 무결성 검사 및 필터링 결과 기록
                 if normalized_image_url == normalized_cell_url:
-                    sheet.at[sheet.index[idx], "필터링결과"] = status
+                    sheet.iloc[row_position, sheet.columns.get_loc("필터링결과")] = status
                     logger.log(f"✅ [성공] 행 {idx + 1}: '{status}' 기록 완료.", level="INFO")
                 else:
                     logger.log(f"⚠️ [불일치] 행 {idx + 1}: 기대값과 실제값 불일치", level="WARNING")
@@ -174,6 +191,13 @@ def image_filtering_process(filtered_result, sheet, seller_code_column_name, ima
 
         logger.log("✅ 모든 필터링 결과가 성공적으로 기록되었습니다.", level="INFO")
 
+        # 순회 중 행을 제거하면 뒤 상품의 위치가 달라지므로 기록을 마친 뒤 제외한다.
+        if stats["skipped_image_errors"]:
+            sheet = sheet.loc[sheet["필터링결과"] != IMAGE_ERROR_STATUS].copy()
+            logger.log(
+                f"이미지 오류 상품 {stats['skipped_image_errors']}개를 출력 대상에서 제외했습니다.",
+                level="WARNING", also_to_report=True, separator="none"
+            )
 
         return sheet
 
@@ -261,6 +285,7 @@ def filter_and_classify_urls(filtered_result, sheet, seller_code_column_name):
     no_text_urls = []
     new_url_text_count = 0
     new_url_notext_count = 0
+    skipped_image_errors = 0
 
     # 진행률 바 초기화 및 요약 정보 생성
     summary = initialize_summary()
@@ -303,7 +328,18 @@ def filter_and_classify_urls(filtered_result, sheet, seller_code_column_name):
         else:
 
 
-            detected_text = is_text_in_image(image_url)
+            try:
+                detected_text = is_text_in_image(image_url)
+            except (RequestException, UnidentifiedImageError) as error:
+                # 다운로드/이미지 형식 실패는 정상 판정 사전에 넣지 않아 다음 실행에 재시도한다.
+                data.append((IMAGE_ERROR_STATUS, image_url))
+                skipped_image_errors += 1
+                logger.log(
+                    f"이미지 오류로 상품을 건너뜁니다. 판매자 코드: {seller_code}, "
+                    f"URL: {image_url}, 오류: {error}",
+                    level="WARNING", also_to_report=True, separator="none"
+                )
+                continue
 
             if detected_text:
                 data.append(("중복-문자있음", image_url))  # 문자 있음 상태로 데이터에 추가
@@ -318,6 +354,7 @@ def filter_and_classify_urls(filtered_result, sheet, seller_code_column_name):
         "new_url_with_text": new_url_text_count,
         "new_url_without_text": new_url_notext_count,
         "total_new_urls": new_url_text_count + new_url_notext_count,
+        "skipped_image_errors": skipped_image_errors,
     }
     
     # 작업 완료 후 요약 정보 출력
