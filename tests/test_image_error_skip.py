@@ -11,10 +11,8 @@ from PIL import UnidentifiedImageError
 from requests.exceptions import ConnectionError, HTTPError, Timeout
 
 # Importing the production logger resets its daily report. Keep tests isolated.
-# Stub OCR at import time as well, so these checks also run without credentials.
 with patch.dict(sys.modules, {
     "utils.global_logger": SimpleNamespace(logger=Mock()),
-    "imageFilter.ocr_google.myImageFiltering": SimpleNamespace(is_text_in_image=Mock()),
 }):
     from imageFilter.excel import image_processing_xlsx as processing
     from imageFilter.excel import excel_handler_xlsx as handler

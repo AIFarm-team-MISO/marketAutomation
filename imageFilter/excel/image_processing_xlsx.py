@@ -5,7 +5,7 @@ import pandas as pd
 from PIL import UnidentifiedImageError
 from requests.exceptions import RequestException
 from imageFilter.excel.image_processing import load_filtered_urls
-from imageFilter.ocr_google.myImageFiltering import is_text_in_image
+from imageFilter.ocr_google.myImageFiltering import is_text_in_image, ImageDecodeError
 
 from imageFilter.imageFilterDictionary.dictionary_handler import load_dictionary, save_image_filter_dictionary
 from utils.progress.calculate_progress import calculate_estimates, run_filtering_item_process, print_progress_bar, initialize_summary, log_for_process_bar,finish_progressbar_summary,finalize_progress_bar
@@ -330,7 +330,7 @@ def filter_and_classify_urls(filtered_result, sheet, seller_code_column_name):
 
             try:
                 detected_text = is_text_in_image(image_url, seller_code=seller_code)
-            except (RequestException, UnidentifiedImageError) as error:
+            except (RequestException, UnidentifiedImageError, ImageDecodeError) as error:
                 # 다운로드/이미지 형식 실패는 정상 판정 사전에 넣지 않아 다음 실행에 재시도한다.
                 data.append((IMAGE_ERROR_STATUS, image_url))
                 skipped_image_errors += 1

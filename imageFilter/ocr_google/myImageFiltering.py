@@ -9,6 +9,10 @@ from .image_download import download_image
 
 _client = None
 
+
+class ImageDecodeError(OSError):
+    """Pillow could not decode a complete image from the downloaded bytes."""
+
 def detect_text(content):
     global _client
     # Lazy initialization: importing/tests/resuming completed images costs no API call.
@@ -47,9 +51,12 @@ def is_text_in_image(image_url, seller_code="", *, store=None, detector=None, do
         else:
             data["state"] = "downloaded"
         store.save(key, data)
-        with Image.open(BytesIO(content)) as source:
-            with source.convert("L") as gray:
-                img = ImageEnhance.Contrast(gray).enhance(2)
+        try:
+            with BytesIO(content) as buffer, Image.open(buffer) as source:
+                with source.convert("L") as gray:
+                    img = ImageEnhance.Contrast(gray).enhance(2)
+        except OSError as error:
+            raise ImageDecodeError(str(error)) from error
         try:
             width, height = img.size
             for name, box in (("top", (0, 0, width, max(1, int(height * .15)))), ("bottom", (0, int(height * .85), width, height))):
