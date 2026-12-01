@@ -25,10 +25,10 @@ def market_process(first_sheet_data, market_platform, market_name, dome_name):
             # 3엠 우선판매의 경우 인증정보을 모두지움
             fitered_df = clear_column_data(fitered_df, "인증정보")
 
-        if market_name == "네스쳐" and dome_name == "신우":
-            # 양말 카테고리만 남기기 
-            fitered_df, removed_count = filter_yangmal_category_rows(fitered_df, "카테고리 번호*")
-            # logger.log(f"!!삭제된 갯수 : {removed_count}, 마켓명 : {market_name}, 도매처 : {dome_name} ", also_to_report=True, separator="none")
+        # if market_name == "네스쳐" and dome_name == "신우":
+        #     # 양말 카테고리만 남기기
+        #     fitered_df, removed_count = filter_yangmal_category_rows(fitered_df, "카테고리 번호*")
+        #     # logger.log(f"!!삭제된 갯수 : {removed_count}, 마켓명 : {market_name}, 도매처 : {dome_name} ", also_to_report=True, separator="none")
 
 
         if dome_name == "도매토피아":

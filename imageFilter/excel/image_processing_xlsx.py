@@ -329,7 +329,7 @@ def filter_and_classify_urls(filtered_result, sheet, seller_code_column_name):
 
 
             try:
-                detected_text = is_text_in_image(image_url)
+                detected_text = is_text_in_image(image_url, seller_code=seller_code)
             except (RequestException, UnidentifiedImageError) as error:
                 # 다운로드/이미지 형식 실패는 정상 판정 사전에 넣지 않아 다음 실행에 재시도한다.
                 data.append((IMAGE_ERROR_STATUS, image_url))

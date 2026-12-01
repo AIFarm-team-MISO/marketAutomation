@@ -148,7 +148,7 @@ def process_image_urls(sheet, image_column_index, seller_code_column_index, FILT
         else:
             # 새로운 URL인 경우 OCR을 사용하여 문자 필터링
             log_processing(idx, sheet.nrows, image_url)  # 현재 URL 처리 과정 로그
-            detected_text = is_text_in_image(image_url)  # 이미지에서 텍스트 검출
+            detected_text = is_text_in_image(image_url, seller_code=seller_code)  # 이미지에서 텍스트 검출
 
             if detected_text:
                 data.append(("중복-문자있음", image_url))  # 문자 있음 상태로 데이터에 추가
