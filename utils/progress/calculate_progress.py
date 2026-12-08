@@ -229,7 +229,7 @@ def calculate_estimates(item_list, process_type):
     """
     task_type == 이미지필터링
         item_list 의 status 가 "새로운이미지" 인지 아닌지를 판별해
-        예상 구글ocr 호출 비용과 시간을 계산 
+        URL 사전의 기존·신규 건수를 계산한다. 이미지별 토큰 수는 호출 전에 알 수 없다.
 
     task_type == 상품명가공
         기본상품명 리스트를 사전에서 조회하여 존재 여부를 확인하고
@@ -260,18 +260,9 @@ def calculate_estimates(item_list, process_type):
         logger.log(f"이미 처리된 기존 상품명 갯수: {filtered_count}")
 
     elif process_type == "이미지필터링":
-        # 작업 유형에 따른 기본 설정
-        estimated_cost_per_1000_calls = 1.50  # 1000건당 이미지 필터링 비용 (달러)
-        estimated_time_per_call = 0.5  # 이미지 필터링당 소요 시간 (초)
-
-        # 이미지 필터링 작업
-        assert isinstance(item_list, list), "item_list must be a list for 이미지필터링"
-        for status, image_url in item_list:
-            if status == "새로운이미지":
-                unfiltered_count += 1
-            else:
-                filtered_count += 1
-            # logger.log(f"Status: {status}, URL: {image_url}")
+        new_urls = {url for status, url in item_list if status == "새로운이미지"}
+        cached_urls = {url for status, url in item_list if status != "새로운이미지"}
+        return len(cached_urls), len(new_urls), None, None, None, None
 
     else:
         raise ValueError(f"Invalid task_type: {process_type}. Use '상품명가공' or '이미지필터링'.")
@@ -299,7 +290,6 @@ def run_filtering_item_process(filtered_item_list, process_type, task_type="sing
             None
     """
     logger.log_separator()
-    logger.log(f"=== {process_type} 시간 및 비용 계산 ===", level="INFO")
 
     total_items = len(filtered_item_list)
 
@@ -314,9 +304,12 @@ def run_filtering_item_process(filtered_item_list, process_type, task_type="sing
     logger.log(f"=== {process_type} 프로세스 예비 분석 ===", also_to_report=True, separator="2line")
     logger.log(f"총 작업 대상 갯수: {total_items}개", also_to_report=True, separator="none")
     logger.log(f"사전에 이미 처리된 작업대상 갯수: {filtered_count}개", also_to_report=True, separator="none")
-    logger.log(f"API 호출 작업대상 갯수 : {unfiltered_count}개", also_to_report=True, separator="none")
-    logger.log(f"예상 비용: ${estimated_cost_usd:.2f} (USD) / {int(estimated_cost_krw):,} 원 (KRW)", also_to_report=True, separator="none")
-    logger.log(f"예상 소요 시간: {int(estimated_time_min)}분 {int(remaining_seconds)}초", also_to_report=True, separator="none")
+    if process_type == "이미지필터링":
+        logger.log(f"새 판정 대상 URL: {unfiltered_count}개 (이전 실행에서 완료한 판정은 재사용)", also_to_report=True, separator="none")
+    else:
+        logger.log(f"API 호출 작업대상 갯수 : {unfiltered_count}개", also_to_report=True, separator="none")
+        logger.log(f"예상 비용: ${estimated_cost_usd:.2f} (USD) / {int(estimated_cost_krw):,} 원 (KRW)", also_to_report=True, separator="none")
+        logger.log(f"예상 소요 시간: {int(estimated_time_min)}분 {int(remaining_seconds)}초", also_to_report=True, separator="none")
     logger.log_separator()
 
 

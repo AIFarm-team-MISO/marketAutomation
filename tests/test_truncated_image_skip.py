@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 import pandas as pd
 from PIL import Image
 from imageFilter.ocr_google.checkpoint import Checkpoints
-from imageFilter.ocr_google.myImageFiltering import ImageDecodeError, is_text_in_image
+from imageFilter.gpt_filter import ImageDecodeError, POLICY_VERSION, classify_image
 
 with patch.dict(sys.modules, {"utils.global_logger": SimpleNamespace(logger=Mock())}):
     from imageFilter.excel import image_processing_xlsx as processing
@@ -25,7 +25,7 @@ def jpeg_bytes():
 class TruncatedImageSkipTests(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
-        self.store = Checkpoints(Path(directory) / "progress.sqlite3")
+        self.store = Checkpoints(Path(directory) / "progress.sqlite3", version=POLICY_VERSION)
 
     def test_real_truncated_jpeg_is_failed_before_ocr(self):
         for removed in (2, 10, 50):
@@ -33,7 +33,7 @@ class TruncatedImageSkipTests(unittest.TestCase):
                 url = f"https://example.com/truncated-{removed}.jpg"
                 detector = Mock()
                 with self.assertRaises(ImageDecodeError):
-                    is_text_in_image(
+                    classify_image(
                         url, store=self.store, detector=detector,
                         downloader=lambda _: jpeg_bytes()[:-removed],
                     )
@@ -43,7 +43,7 @@ class TruncatedImageSkipTests(unittest.TestCase):
                 self.assertNotIn("result", saved)
 
     def test_truncated_product_is_excluded_and_image2_is_preserved(self):
-        detector = Mock(return_value="")
+        detector = Mock(return_value="문자없음")
         downloader = Mock()
         for repetition in range(3):
             with self.subTest(repetition=repetition + 1):
@@ -59,12 +59,12 @@ class TruncatedImageSkipTests(unittest.TestCase):
                 downloader.side_effect = lambda url: jpeg_bytes()[:-2] if url == bad_url else jpeg_bytes()
 
                 def inspect(url, seller_code):
-                    return is_text_in_image(
+                    return classify_image(
                         url, seller_code=seller_code, store=self.store,
                         detector=detector, downloader=downloader,
                     )
 
-                with patch.object(processing, "is_text_in_image", side_effect=inspect), patch.object(
+                with patch.object(processing, "classify_image", side_effect=inspect), patch.object(
                     processing, "load_dictionary",
                     side_effect=lambda urls: [("새로운이미지", url) for url in urls],
                 ), patch.object(processing, "save_image_filter_dictionary") as save, patch.object(
@@ -77,12 +77,12 @@ class TruncatedImageSkipTests(unittest.TestCase):
                 self.assertEqual(result["목록 이미지*"].tolist(), [good_url])
                 self.assertEqual(result["이미지2"].tolist(), [secondary_url])
                 self.assertEqual([call.args[0] for call in downloader.call_args_list], [bad_url, good_url])
-                save.assert_called_once_with([], [("GOOD", good_url)])
+                save.assert_called_once_with([], [("GOOD", good_url)], [])
 
     def test_ocr_and_checkpoint_oserrors_keep_their_original_type(self):
         url = "https://example.com/valid.jpg"
         with self.assertRaises(OSError) as raised:
-            is_text_in_image(
+            classify_image(
                 url, store=self.store, downloader=lambda _: jpeg_bytes(),
                 detector=Mock(side_effect=OSError("image file is truncated")),
             )
@@ -91,7 +91,7 @@ class TruncatedImageSkipTests(unittest.TestCase):
         failed_store.load.return_value = {}
         failed_store.save.side_effect = OSError("storage write failed")
         with self.assertRaises(OSError) as raised:
-            is_text_in_image(url, store=failed_store, downloader=Mock(), detector=Mock())
+            classify_image(url, store=failed_store, downloader=Mock(), detector=Mock())
         self.assertNotIsInstance(raised.exception, ImageDecodeError)
 
 

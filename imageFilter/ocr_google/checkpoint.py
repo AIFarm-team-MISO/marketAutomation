@@ -9,8 +9,9 @@ DEFAULT_PATH = Path(__file__).resolve().parents[2] / "logs_reports" / "image_fil
 VERSION = "google-top-bottom15-contrast2-v2"
 
 class Checkpoints:
-    def __init__(self, path=DEFAULT_PATH):
+    def __init__(self, path=DEFAULT_PATH, *, version=VERSION):
         self.path = Path(path)
+        self.version = version
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS progress (url TEXT, version TEXT, state TEXT, data TEXT, updated TEXT, PRIMARY KEY(url,version))")
@@ -23,8 +24,8 @@ class Checkpoints:
         with closing(self.connect()) as db, db:
             if seller:
                 db.execute("INSERT OR IGNORE INTO products VALUES (?,?)", (url, str(seller)))
-            row = db.execute("SELECT data FROM progress WHERE url=? AND version=?", (url, VERSION)).fetchone()
+            row = db.execute("SELECT data FROM progress WHERE url=? AND version=?", (url, self.version)).fetchone()
         return json.loads(row[0]) if row else {}
     def save(self, url, data):
         with closing(self.connect()) as db, db:
-            db.execute("INSERT OR REPLACE INTO progress VALUES (?,?,?,?,?)", (url, VERSION, data["state"], json.dumps(data, ensure_ascii=False), datetime.now(timezone.utc).isoformat()))
+            db.execute("INSERT OR REPLACE INTO progress VALUES (?,?,?,?,?)", (url, self.version, data["state"], json.dumps(data, ensure_ascii=False), datetime.now(timezone.utc).isoformat()))

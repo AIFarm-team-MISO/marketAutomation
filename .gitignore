@@ -23,6 +23,8 @@ Thumbs.db
 
 # Credentials
 *.json
+imageFilter/imageFilterDictionary/*.json.lock
+imageFilter/imageFilterDictionary/*.json.*.tmp
 credentials.json
 secrets/
 
