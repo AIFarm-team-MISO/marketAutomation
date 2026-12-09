@@ -66,7 +66,7 @@ class TruncatedImageSkipTests(unittest.TestCase):
 
                 with patch.object(processing, "classify_image", side_effect=inspect), patch.object(
                     processing, "load_dictionary",
-                    side_effect=lambda urls: [("새로운이미지", url) for url in urls],
+                    side_effect=lambda urls, seller_codes: [("새로운이미지", url) for url in urls],
                 ), patch.object(processing, "save_image_filter_dictionary") as save, patch.object(
                     processing, "run_filtering_item_process"
                 ), patch.object(processing, "logger"):

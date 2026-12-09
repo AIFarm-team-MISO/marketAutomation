@@ -77,3 +77,43 @@ class GptFilterTests(unittest.TestCase):
         self.post.side_effect = None
         self.response.json.return_value = completed("uncertain")
         self.assertEqual(self.classify(url), "모호·통과")
+
+    def test_restart_after_scheme_change_checks_product_and_preserves_download_url(self):
+        old = "http://images.supplier.example/demo/item.jpg?size=large"
+        new = old.replace("http:", "https:", 1)
+        self.response.json.return_value = completed("overlay")
+
+        def classify(url, seller):
+            store = Checkpoints(self.path, version=gpt_filter.POLICY_VERSION)
+            return gpt_filter.classify_image(url, seller, store=store, downloader=self.downloader)
+
+        self.assertEqual(classify(old, 123), "문자있음")
+        self.assertEqual(gpt_filter.completed_protocol_decisions(
+            [(new, 123), (new, "ZEN_456"), (new + "&v=2", 123)], path=self.path,
+        ), {(new, "123"): "문자있음"})
+        self.assertEqual(classify(new, "123"), "문자있음")
+        self.downloader.assert_called_once_with(old)
+        self.response.json.return_value = completed("clear")
+        self.assertEqual(classify(new, "ZEN_456"), "문자없음")
+        self.downloader.assert_called_with(new)
+        self.assertEqual(self.post.call_count, 2)
+        self.assertEqual(classify(new, 123), "문자없음")
+        self.assertEqual(self.post.call_count, 2)
+
+    def test_recovery_reads_only_complete_exact_terra_results(self):
+        keys = [f"https://gi.esmplus.com/demo/PARABRO/{i}.jpg" for i in range(520)]
+        self.assertEqual(gpt_filter.completed_exact_decisions(keys, path=self.path), {})
+        self.assertFalse(self.path.exists())
+        store = Checkpoints(self.path, version=gpt_filter.POLICY_VERSION)
+        store.save(keys[0], {"state": "failed", "result": "문자없음"})
+        Checkpoints(self.path).save(keys[1], {"state": "complete", "result": "문자있음"})
+        store.save(keys[2], {"state": "complete", "result": "invalid"})
+        store.save(keys[-1], {"state": "complete", "result": "모호·통과"})
+        self.assertEqual(gpt_filter.completed_exact_decisions(keys, path=self.path), {keys[-1]: "모호·통과"})
+
+    def test_empty_excel_codes_cannot_claim_a_protocol_alias(self):
+        import pandas as pd
+
+        for code in (None, "", " ", float("nan"), pd.NA):
+            with self.subTest(code=code):
+                self.assertIsNone(gpt_filter.alternate_image_url("https://assets.example/photo.jpg", code))

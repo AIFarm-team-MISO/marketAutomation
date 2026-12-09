@@ -4,11 +4,13 @@ import pandas as pd
 from PIL import UnidentifiedImageError
 from requests.exceptions import RequestException
 from imageFilter.gpt_filter import classify_image, ImageClassificationError, ImageDecodeError
+from imageFilter.image_identity import previous_batch_result
 
 from imageFilter.imageFilterDictionary.dictionary_handler import load_dictionary, save_image_filter_dictionary
 from utils.progress.calculate_progress import run_filtering_item_process
 
 IMAGE_ERROR_STATUS = "이미지오류-건너뜀"
+RESUMED_DECISIONS = {"재개-문자있음": "문자있음", "재개-문자없음": "문자없음", "재개-모호·통과": "모호·통과"}
 
 
 '''
@@ -43,13 +45,14 @@ def process_image_urls_xlsx(sheet, image_column_name, seller_code_column_name, t
     logger.log(f"이미지필터링 작업타입: {task_type}", level="INFO", also_to_report=True, separator="none")
 
     try:
-        # URL 리스트 생성
-        url_list = extract_urls_from_column(sheet, image_column_name, task_type)
+        image_positions = _image_row_positions(sheet, image_column_name)
+        url_list = sheet[image_column_name].iloc[image_positions].tolist()
+        seller_codes = sheet[seller_code_column_name].iloc[image_positions].tolist() if image_positions else []
 
         logger.log(f"이미지 갯수 : {len(url_list)} ", level="INFO", also_to_report=True, separator="none")
         # logger.log_list("이미지 URL ", url_list, level="INFO")
 
-        filtered_result = load_dictionary(url_list)
+        filtered_result = load_dictionary(url_list, seller_codes)
         logger.log_list("filtered_result ", filtered_result, level="INFO")
 
 
@@ -62,6 +65,8 @@ def process_image_urls_xlsx(sheet, image_column_name, seller_code_column_name, t
         
         for status, image_url in filtered_result:
             # logger.log(f"상태: {status}, URL: {image_url}")
+            if status in RESUMED_DECISIONS:
+                status = "중복-" + RESUMED_DECISIONS[status]
             status = status.strip().lower()  # 공백 제거 및 소문자 변환
 
             # 상태별 카운트
@@ -80,9 +85,12 @@ def process_image_urls_xlsx(sheet, image_column_name, seller_code_column_name, t
         logger.log(f"총 '문자있음' 개수: {count_text_present}", level="INFO", also_to_report=True, separator="none")
         logger.log(f"총 '문자없음' 개수: {count_text_absent}", level="INFO", also_to_report=True, separator="none")
         logger.log(f"총 '모호·통과' 개수: {count_ambiguous}", level="INFO", also_to_report=True, separator="none")
-        logger.log(f"총 '새로운이미지' 개수: {count_new_image}", level="INFO", also_to_report=True, separator="none")
+        logger.log(f"사전에서 판정을 찾지 못한 상품 행: {count_new_image}개", level="INFO", also_to_report=True, separator="none")
 
-        sheet = image_filtering_process(filtered_result, sheet, seller_code_column_name, image_column_name, task_type)
+        sheet = image_filtering_process(
+            filtered_result, sheet, seller_code_column_name, image_column_name, task_type,
+            image_row_positions=image_positions,
+        )
 
         
         return sheet
@@ -93,7 +101,8 @@ def process_image_urls_xlsx(sheet, image_column_name, seller_code_column_name, t
         raise
 
 
-def image_filtering_process(filtered_result, sheet, seller_code_column_name, image_column_name, task_type="single"):
+def image_filtering_process(filtered_result, sheet, seller_code_column_name, image_column_name, task_type="single",
+                            *, image_row_positions=None):
     """
     이미지 필터링 프로세스 실행.
 
@@ -108,28 +117,30 @@ def image_filtering_process(filtered_result, sheet, seller_code_column_name, ima
 
     process_type = "이미지필터링"
 
-    run_filtering_item_process(filtered_result, process_type, task_type)
-
-
     logger.log_separator()
     logger.log("🔄 이미지 필터링 프로세스 시작", level="INFO")
 
     try:
         # URL 필터링 결과 분류
         # URL을 추출할 때 빠진 빈 셀 때문에 판매자 코드와 결과 행이 밀리지 않게 한다.
-        image_row_positions = [
-            position for position, value in enumerate(sheet[image_column_name])
-            if pd.notna(value) and str(value).startswith("http")
-        ]
+        if image_row_positions is None:
+            image_row_positions = _image_row_positions(sheet, image_column_name)
         if len(image_row_positions) != len(filtered_result):
             raise ValueError("이미지 URL과 처리 대상 행의 개수가 일치하지 않습니다.")
+        image_rows = sheet.iloc[image_row_positions]
+        seller_codes = image_rows[seller_code_column_name].tolist() if image_row_positions else []
+        run_filtering_item_process(filtered_result, process_type, task_type, seller_codes=seller_codes)
         data, filtered_urls, no_text_urls, ambiguous_urls, skipped_image_errors = filter_and_classify_urls(
-            filtered_result, sheet.iloc[image_row_positions], seller_code_column_name
+            filtered_result, image_rows, seller_code_column_name
         )
 
         # 필터링 결과 저장
         if filtered_urls or no_text_urls or ambiguous_urls:
-            save_image_filter_dictionary(filtered_urls, no_text_urls, ambiguous_urls)
+            resumed_urls = {url for status, url in filtered_result if status in RESUMED_DECISIONS}
+            if resumed_urls:
+                save_image_filter_dictionary(filtered_urls, no_text_urls, ambiguous_urls, resumed_urls=resumed_urls)
+            else:
+                save_image_filter_dictionary(filtered_urls, no_text_urls, ambiguous_urls)
 
         if "필터링결과" not in sheet.columns:
             sheet["필터링결과"] = ""
@@ -211,48 +222,18 @@ def image_filtering_process(filtered_result, sheet, seller_code_column_name, ima
 
 
 
-def extract_urls_from_column(sheet, image_column_name, task_type="single"):
-    """
-    특정 열에서 유효한 URL 리스트를 추출.
-
-    Parameters:
-        sheet (pd.DataFrame): 엑셀 시트 데이터프레임.
-        image_column_name (str): 이미지 URL이 위치한 열 이름.
-
-    Returns:
-        list: 유효한 URL 리스트.
-    """
+def _image_row_positions(sheet, image_column_name):
     if image_column_name not in sheet.columns:
         raise ValueError(f"열 '{image_column_name}'이(가) 데이터프레임에 존재하지 않습니다.")
+    return [
+        position for position, value in enumerate(sheet[image_column_name])
+        if pd.notna(value) and str(value).startswith("http")
+    ]
 
 
-    # # 컬럼명 출력
-    # logger.log(f"컬럼명: {sheet.columns.tolist()}", level="INFO")
-
-    # # 첫 번째 데이터 행 출력
-    # logger.log(f"첫 번째 데이터 행: {sheet.iloc[0]}", level="INFO")
-
-    # # 데이터프레임 전체 샘플 출력
-    # logger.log(f"데이터프레임 샘플:\n{sheet.head(5)}", level="INFO")
-
-
-    # URL 리스트 추출
-    url_list = []
-    image_column_index = sheet.columns.get_loc(image_column_name)  # 이미지 열의 인덱스 가져오기
-
-    # 데이터프레임에서 유효한 URL을 순회하며 추출
-    for idx in range(sheet.shape[0]):  # DataFrame의 모든 행을 순회
-        cell_value = sheet.iloc[idx, image_column_index]  # 현재 행의 이미지 열 값 가져오기
-
-        # 셀이 비어있지 않고, 문자열로 변환한 값이 "http"로 시작하는지 확인
-        if pd.notna(cell_value) and str(cell_value).startswith("http"):
-            url_list.append(cell_value)  # 유효한 URL이면 리스트에 추가
-
-    # URL 리스트 길이를 로그로 출력
-    # logger.log(f"추출된 URL 갯수: {len(url_list)}", level="INFO")
-
-
-    return url_list
+def extract_urls_from_column(sheet, image_column_name, task_type="single"):
+    positions = _image_row_positions(sheet, image_column_name)
+    return sheet[image_column_name].iloc[positions].tolist()
 
 
 def filter_and_classify_urls(filtered_result, sheet, seller_code_column_name):
@@ -273,24 +254,31 @@ def filter_and_classify_urls(filtered_result, sheet, seller_code_column_name):
         if status in cached_statuses:
             data.append((status, image_url))
             continue
-        if status != "새로운이미지":
+        if status in RESUMED_DECISIONS:
+            decision = RESUMED_DECISIONS[status]
+            if image_url in new_decisions:
+                data.append(("중복-" + decision, image_url))
+                continue
+        elif status == "새로운이미지":
+            previous = previous_batch_result(new_decisions, image_url, seller_code)
+            if previous is not None:
+                data.append((previous, image_url))
+                continue
+            try:
+                decision = classify_image(image_url, seller_code=seller_code)
+            except ImageClassificationError:
+                raise
+            except (RequestException, UnidentifiedImageError, ImageDecodeError) as error:
+                data.append((IMAGE_ERROR_STATUS, image_url))
+                skipped_image_errors += 1
+                logger.log(
+                    f"이미지 오류로 상품을 건너뜁니다. 판매자 코드: {seller_code}, "
+                    f"URL: {image_url}, 오류: {error}",
+                    level="WARNING", also_to_report=True, separator="none",
+                )
+                continue
+        else:
             raise ValueError(f"알 수 없는 이미지 사전 상태: {status}")
-        if image_url in new_decisions:
-            data.append((new_decisions[image_url], image_url))
-            continue
-        try:
-            decision = classify_image(image_url, seller_code=seller_code)
-        except ImageClassificationError:
-            raise
-        except (RequestException, UnidentifiedImageError, ImageDecodeError) as error:
-            data.append((IMAGE_ERROR_STATUS, image_url))
-            skipped_image_errors += 1
-            logger.log(
-                f"이미지 오류로 상품을 건너뜁니다. 판매자 코드: {seller_code}, "
-                f"URL: {image_url}, 오류: {error}",
-                level="WARNING", also_to_report=True, separator="none",
-            )
-            continue
 
         if decision == "문자있음":
             filtered_urls.append((seller_code, image_url, ""))
@@ -301,11 +289,12 @@ def filter_and_classify_urls(filtered_result, sheet, seller_code_column_name):
         else:
             raise ImageClassificationError("이미지 판정 결과를 확인할 수 없습니다.")
 
-        new_decisions[image_url] = "중복-" + decision
-        data.append((new_decisions[image_url], image_url))
+        status = "중복-" + decision
+        new_decisions[image_url] = (seller_code, status)
+        data.append((status, image_url))
 
     logger.log(
-        f"새로 판정한 URL {len(new_decisions)}개 · 문자있음 {len(filtered_urls)}개 · "
+        f"사전에 반영할 URL {len(new_decisions)}개 · 문자있음 {len(filtered_urls)}개 · "
         f"문자없음 {len(no_text_urls)}개 · 모호·통과 {len(ambiguous_urls)}개",
         level="INFO", also_to_report=True, separator="none",
     )

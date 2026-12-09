@@ -1,4 +1,5 @@
 from utils.global_logger import logger
+from imageFilter.image_identity import previous_batch_result
 
 import sys
 import time
@@ -224,7 +225,7 @@ def print_progress_bar(current, total, bar_length=50, color=CYAN):
 #     sys.stdout.flush()
 
 
-def calculate_estimates(item_list, process_type):
+def calculate_estimates(item_list, process_type, *, seller_codes=None):
 
     """
     task_type == 이미지필터링
@@ -260,9 +261,19 @@ def calculate_estimates(item_list, process_type):
         logger.log(f"이미 처리된 기존 상품명 갯수: {filtered_count}")
 
     elif process_type == "이미지필터링":
-        new_urls = {url for status, url in item_list if status == "새로운이미지"}
-        cached_urls = {url for status, url in item_list if status != "새로운이미지"}
-        return len(cached_urls), len(new_urls), None, None, None, None
+        if seller_codes is None:
+            seller_codes = [None] * len(item_list)
+        cached_urls = set()
+        batch_results = {}
+        for (status, url), seller_code in zip(item_list, seller_codes, strict=True):
+            if status != "새로운이미지":
+                cached_urls.add(url)
+                if status.startswith("재개-"):
+                    batch_results.setdefault(url, (seller_code, True))
+            elif previous_batch_result(batch_results, url, seller_code) is None:
+                batch_results[url] = (seller_code, True)
+                unfiltered_count += 1
+        return len(cached_urls), unfiltered_count, None, None, None, None
 
     else:
         raise ValueError(f"Invalid task_type: {process_type}. Use '상품명가공' or '이미지필터링'.")
@@ -278,7 +289,7 @@ def calculate_estimates(item_list, process_type):
     return filtered_count, unfiltered_count, estimated_cost_usd, estimated_cost_krw, estimated_time_min, remaining_seconds
 
 
-def run_filtering_item_process(filtered_item_list, process_type, task_type="single"):
+def run_filtering_item_process(filtered_item_list, process_type, task_type="single", *, seller_codes=None):
     """
         작업 유형에 따라 시간과 비용 계산.
 
@@ -297,7 +308,9 @@ def run_filtering_item_process(filtered_item_list, process_type, task_type="sing
 
 
     # 사전 조회 및 비용/시간 산출
-    filtered_count, unfiltered_count, estimated_cost_usd, estimated_cost_krw, estimated_time_min, remaining_seconds = calculate_estimates(filtered_item_list, process_type)
+    filtered_count, unfiltered_count, estimated_cost_usd, estimated_cost_krw, estimated_time_min, remaining_seconds = calculate_estimates(
+        filtered_item_list, process_type, seller_codes=seller_codes
+    )
 
     # 결과 출력
     logger.log_separator()

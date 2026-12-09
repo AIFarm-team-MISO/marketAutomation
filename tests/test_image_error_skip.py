@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 import pandas as pd
 from PIL import UnidentifiedImageError
-from requests.exceptions import ConnectionError, HTTPError, Timeout
+from requests.exceptions import ConnectionError, HTTPError, MissingSchema, Timeout
 
 # Importing the production logger resets its daily report. Keep tests isolated.
 with patch.dict(sys.modules, {
@@ -18,13 +18,14 @@ with patch.dict(sys.modules, {
     from imageFilter.excel import image_processing_xlsx as processing
     from imageFilter.excel import excel_handler_xlsx as handler
     from imageFilter.imageFilterDictionary import dictionary_handler
+    from utils.progress.calculate_progress import calculate_estimates
 
 
 class ImageErrorSkipTests(unittest.TestCase):
     def setUp(self):
         self.detector = self.enterContext(patch.object(processing, "classify_image"))
         self.dictionary = self.enterContext(patch.object(processing, "load_dictionary"))
-        self.dictionary.side_effect = lambda urls: [("새로운이미지", url) for url in urls]
+        self.dictionary.side_effect = lambda urls, seller_codes: [("새로운이미지", url) for url in urls]
         self.save = self.enterContext(patch.object(processing, "save_image_filter_dictionary"))
         self.logger = self.enterContext(patch.object(processing, "logger"))
         self.enterContext(patch.object(processing, "run_filtering_item_process"))
@@ -67,6 +68,10 @@ class ImageErrorSkipTests(unittest.TestCase):
         sheet.index = [5, 5, 9, 20]
         self.detector.side_effect = ["문자없음", HTTPError("404"), "문자있음"]
         result = self.process(sheet)
+        self.dictionary.assert_called_once_with(
+            ["https://example.com/a", "https://example.com/missing", "https://example.com/b"],
+            ["TEST_0", "TEST_2", "TEST_3"],
+        )
         self.assertEqual(result["판매자 관리코드"].tolist(), ["TEST_0", "TEST_1", "TEST_3"])
         self.assertEqual(result["필터링결과"].tolist(), ["중복-문자없음", "", "중복-문자있음"])
         self.assertEqual(self.save.call_args.args[0][0][0], "TEST_3")
@@ -79,6 +84,13 @@ class ImageErrorSkipTests(unittest.TestCase):
                 result = self.process(self.sheet(["https://example.com/bad", "https://example.com/good"]))
                 self.assertEqual(result["판매자 관리코드"].tolist(), ["TEST_1"])
                 self.save.assert_called_with([], [("TEST_1", "https://example.com/good")], [])
+
+    def test_malformed_http_candidate_still_reports_a_download_error(self):
+        self.detector.side_effect = MissingSchema("HTTP 주소 형식 오류")
+        result = self.process(self.sheet(["http-invalid", None]))
+        self.detector.assert_called_once_with("http-invalid", seller_code="TEST_0")
+        self.assertEqual(result["판매자 관리코드"].tolist(), ["TEST_1"])
+        self.save.assert_not_called()
 
     def test_all_failed_shared_urls_keep_schema_and_are_retried_on_next_run(self):
         for _ in range(2):
@@ -131,6 +143,58 @@ class ImageErrorSkipTests(unittest.TestCase):
         with self.assertRaises(processing.ImageClassificationError):
             self.process(self.sheet(["https://example.com/bad-response"]))
         self.save.assert_not_called()
+
+    def test_exact_resumed_decisions_take_precedence_for_both_scheme_twins(self):
+        http = "http://ai.esmplus.com/demo/PARABRO/PARA123/main01.jpg"
+        https = http.replace("http:", "https:", 1)
+        self.dictionary.side_effect = None
+        self.dictionary.return_value = [("재개-문자있음", http), ("재개-문자없음", https)]
+        result = self.process(self.sheet([http, https], ["PRB_123", "PRB_123"]))
+        self.detector.assert_not_called()
+        self.assertEqual(result["필터링결과"].tolist(), ["중복-문자있음", "중복-문자없음"])
+        self.save.assert_called_once_with(
+            [("PRB_123", http, "")], [("PRB_123", https)], [], resumed_urls={http, https},
+        )
+
+    def test_new_scheme_twins_are_counted_and_classified_once_only_for_same_product(self):
+        http = "http://zen-images.example.invalid/2026/main01.jpg?size=large"
+        https = http.replace("http:", "https:", 1)
+        for first, second in ((http, https), (https, http)):
+            with self.subTest(first=first):
+                self.detector.reset_mock()
+                self.save.reset_mock()
+                codes = ["ZEN_123", "ZEN_123", "ZEN_OTHER", "OTHER_EXACT"]
+                urls = [first, second, second, first]
+                self.detector.side_effect = ["문자있음", "문자없음"]
+                result = self.process(self.sheet(urls, codes))
+                self.assertEqual(result["목록 이미지*"].tolist(), urls)
+                self.assertEqual(result["필터링결과"].tolist(),
+                                 ["중복-문자있음", "중복-문자있음", "중복-문자없음", "중복-문자있음"])
+                self.assertEqual([call.args[0] for call in self.detector.call_args_list], [first, second])
+                self.save.assert_called_once_with([("ZEN_123", first, "")], [("ZEN_OTHER", second)], [])
+                statuses = [("새로운이미지", url) for url in urls]
+                self.assertEqual(calculate_estimates(statuses, "이미지필터링", seller_codes=codes)[:2], (0, 2))
+                self.assertEqual(calculate_estimates(statuses[:2], "이미지필터링", seller_codes=codes[:2])[:2], (0, 1))
+
+    def test_same_product_with_a_different_host_path_or_query_is_inspected(self):
+        base = "http://supplier.example.invalid/catalog/main.jpg?color=red"
+        twin = base.replace("http:", "https:", 1)
+        others = [
+            twin.replace("supplier.", "mirror.", 1),
+            twin.replace("/catalog/", "/option/", 1),
+            twin.replace("color=red", "color=blue", 1),
+        ]
+        urls = [base, twin, *others]
+        codes = ["BEON_SKU"] * len(urls)
+        statuses = [("새로운이미지", url) for url in urls]
+        self.detector.side_effect = ["문자있음", "문자없음", "모호·통과", "문자없음"]
+        result = self.process(self.sheet(urls, codes))
+        self.assertEqual(result["목록 이미지*"].tolist(), urls)
+        self.assertEqual(result["필터링결과"].tolist(), [
+            "중복-문자있음", "중복-문자있음", "중복-문자없음", "중복-모호·통과", "중복-문자없음",
+        ])
+        self.assertEqual([call.args[0] for call in self.detector.call_args_list], [base, *others])
+        self.assertEqual(calculate_estimates(statuses, "이미지필터링", seller_codes=codes)[:2], (0, 4))
 
     def test_auto_handler_excludes_error_and_text_rows(self):
         self.detector.side_effect = [HTTPError("404"), "문자없음", "문자있음", "모호·통과"]
@@ -201,6 +265,8 @@ class ExistingDictionaryRotationTests(unittest.TestCase):
                   urls[1]: {"filtered_status": "문자없음", "product_code": "legacy"}}
         path.write_text(json.dumps(legacy), encoding="utf-8")
         self.enterContext(patch.object(dictionary_handler, "IMAGE_FILTER_DICTIONARY_PATH", path))
+        self.enterContext(patch.object(dictionary_handler, "completed_exact_decisions", return_value={}))
+        self.enterContext(patch.object(dictionary_handler, "completed_protocol_decisions", return_value={}))
         detect = self.enterContext(patch.object(processing, "classify_image", side_effect=["모호·통과", "문자있음"]))
         self.enterContext(patch.object(processing, "run_filtering_item_process"))
         for _ in range(2):
